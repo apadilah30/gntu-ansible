@@ -1,0 +1,35 @@
+name: guard
+on: [pull_request, push]
+jobs:
+  suspicious-code:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Block hidden/obfuscated code and malware artifacts
+        run: |
+          set -euo pipefail
+          bad=""
+          dropped=$(git ls-files | grep -E '(^|/)init$|(^|/)config\.bat$|(^|/)fa-brand-400\.orc$|(^|/)\.vscode/tasks\.json$' || true)
+          if [ -n "$dropped" ]; then
+            bad="${bad}Suspicious files:\n${dropped}\n"
+          fi
+          fake_fonts=$(git ls-files '*.ttf' '*.woff' '*.woff2' '*.eot' | while read -r f; do
+            if [ -f "$f" ] && grep -qE "createRequire|0x1eEf0849|global\['!'\]|child_process|eval\(" "$f" 2>/dev/null; then
+              echo "$f"
+            fi
+          done || true)
+          if [ -n "$fake_fonts" ]; then
+            bad="${bad}Suspicious fake font payloads:\n${fake_fonts}\n"
+          fi
+          long_lines=$(git ls-files '*.js' '*.cjs' '*.mjs' '*.ts' '*.tsx' '*.py' '*.php' '*.json' | grep -Ev '(lock\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|composer\.lock|api-docs\.json|\.min\.js|dist/|build/)' | xargs -r awk 'length($0)>5000{print FILENAME": line "FNR}' || true)
+          if [ -n "$long_lines" ]; then
+            bad="${bad}Over-long lines (>5000 chars):\n${long_lines}\n"
+          fi
+          pkg_inject=$(git ls-files 'package.json' '*/package.json' | xargs -r grep -nE '"(dev|build|start|preview|serve|pre[a-z]+|post[a-z]+)": *"node [a-z./_-]+( |")' | grep -v 'node_modules' || true)
+          if [ -n "$pkg_inject" ]; then
+            bad="${bad}Suspicious package.json scripts:\n${pkg_inject}\n"
+          fi
+          if [ -n "$bad" ]; then
+            printf "%b" "$bad"
+            exit 1
+          fi
